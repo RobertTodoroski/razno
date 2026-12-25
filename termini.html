@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="mk">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Мој Термин - Листа на специјалисти</title>
+<style>
+  body { font-family: Arial, sans-serif; background: #f4f7f6; margin: 0; padding: 20px; }
+  .container { max-width: 800px; margin: auto; }
+  .filters { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 15px; }
+  input, select { flex: 1; min-width: 180px; padding: 10px; border: 1px solid #ccc; border-radius: 5px; box-sizing: border-box; }
+  .card { background: #fff; padding: 15px; margin-bottom: 10px; border-radius: 5px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); cursor: pointer; }
+  .card:hover { background: #eef6ff; }
+  .doc-name { font-weight: bold; font-size: 18px; color: #0056b3; }
+  .doc-info { color: #555; font-size: 14px; margin-top: 5px; }
+  .slots { display: none; margin-top: 15px; padding-top: 10px; border-top: 1px solid #eee; cursor: default; }
+  .slot-btn { display: inline-block; background: #28a745; color: #fff; padding: 5px 10px; margin: 3px; border-radius: 3px; font-size: 13px; }
+  .slot-btn.taken { background: #dc3545; text-decoration: line-through; opacity: 0.7; }
+  .status { text-align: center; color: #555; margin: 20px 0; }
+</style>
+</head>
+<body>
+
+<div class="container">
+  <h2>Листа на специјалисти и апарати</h2>
+  <div class="filters">
+    <input type="text" id="search" placeholder="Пребарај по име или установа..." onkeyup="filterDocs()">
+    <select id="cityFilter" onchange="filterDocs()"><option value="">Сите градови</option></select>
+    <select id="specFilter" onchange="filterDocs()"><option value="">Сите специјалности / апарати</option></select>
+    <button type="button" onclick="resetFilters()" style="padding: 10px 15px; border: 1px solid #ccc; border-radius: 5px; background: #e9ecef; cursor: pointer;">Ресетирај</button>
+
+  </div>
+  <div id="status" class="status">Се вчитуваат податоците...</div>
+  <div id="list"></div>
+</div>
+
+<script>
+let allResources = [];
+let loadedSlots = {};
+
+async function init() {
+  try {
+    // const res = await fetch('/api/side_navigation');
+    const res = await fetch('https://proxy.cors.dev/'+'https://'+'mojtermin.mk/api/pp/side_navigation');
+    const data = await res.json();
+    
+    const specs = new Set();
+    const cities = new Set();
+
+    data.forEach(cat => {
+      if (cat.label === 'specijalist' || cat.label === 'aparat') {
+        (cat.subsections || []).forEach(spec => {
+          specs.add(spec.name);
+          (spec.subsections || []).forEach(city => {
+            cities.add(city.name);
+            (city.subsections || []).forEach(clinic => {
+              (clinic.subsections || []).forEach(doc => {
+                allResources.push({
+                  id: doc.id,
+                  name: doc.name,
+                  spec: spec.name,
+                  city: city.name,
+                  inst: clinic.name,
+                  type: cat.name
+                });
+              });
+            });
+          });
+        });
+      }
+    });
+
+    populateSelect('specFilter', Array.from(specs).sort(), 'Сите специјалности / апарати');
+    populateSelect('cityFilter', Array.from(cities).sort(), 'Сите градови');
+    document.getElementById('status').innerText = 'Пребарај или одбери од менијата погоре.';
+  } catch (e) {
+    document.getElementById('status').innerText = 'Грешка при вчитување (провери CORS или интернет конекција).';
+  }
+}
+
+function populateSelect(id, items, defaultText, selectedVal = "") {
+  const sel = document.getElementById(id);
+  sel.innerHTML = `<option value="">${defaultText}</option>`;
+  items.forEach(item => {
+    const opt = document.createElement('option');
+    opt.value = item;
+    opt.textContent = item;
+    if (item === selectedVal) opt.selected = true;
+    sel.appendChild(opt);
+  });
+}
+
+function render(data) {
+  const list = document.getElementById('list');
+  const status = document.getElementById('status');
+
+  if (data.length === 0) {
+    status.style.display = 'block';
+    status.innerText = 'Нема пронајдени резултати.';
+    list.innerHTML = '';
+    return;
+  }
+
+  status.style.display = 'none';
+  const slice = data.slice(0, 150);
+  list.innerHTML = slice.map(d => `
+    <div class="card" onclick="toggleSlots(${d.id})">
+      <div class="doc-name">${d.name}</div>
+      <div class="doc-info">${d.spec} | ${d.city} | ${d.inst}</div>
+      <div class="slots" id="slots-${d.id}" onclick="event.stopPropagation()">Се вчитуваат термини...</div>
+    </div>
+  `).join('');
+}
+
+let loadingSlots = {};
+
+async function toggleSlots(id) {
+    const el = document.getElementById('slots-' + id);
+    if (el.style.display === 'block') {
+        el.style.display = 'none';
+        return;
+    }
+    el.style.display = 'block';
+    if (loadedSlots[id] || loadingSlots[id]) return;
+
+    loadingSlots[id] = true;
+    el.innerHTML = 'Се вчитуваат термини...';
+
+    const days = ['Нед', 'Пон', 'Вто', 'Сре', 'Чет', 'Пет', 'Саб'];
+    const weekHeaders = ['Пон', 'Вто', 'Сре', 'Чет', 'Пет', 'Саб', 'Нед'];
+    const months = ['јануари', 'февруари', 'март', 'април', 'мај', 'јуни', 'јули', 'август', 'септември', 'октомври', 'ноември', 'декември'];
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 4000);
+
+    try {
+        // const url = "/api/slots/" + id;
+        const url = "https://" + "proxy.cors.dev/" + "https://" + "mojtermin.mk/api/pp/resources/" + id + "/slots_availability";
+        const res = await fetch(url, { signal: controller.signal });
+        clearTimeout(timeoutId);
+        const data = await res.json();
+
+        const groupedByISO = {};
+        const monthSet = new Set();
+
+        if (data.timeslots) {
+            Object.values(data.timeslots).forEach(monthSlots => {
+                monthSlots.forEach(s => {
+                    const dt = new Date(s.term);
+                    const y = dt.getFullYear();
+                    const m = dt.getMonth();
+                    const d = dt.getDate();
+                    const isoDate = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+                    const dateLabel = `${days[dt.getDay()]}, ${d} ${months[m]} ${y}`;
+                    const hh = String(dt.getHours()).padStart(2, '0');
+                    const mm = String(dt.getMinutes()).padStart(2, '0');
+                    const timeStr = `${hh}:${mm} ч.`;
+
+                    monthSet.add(`${y}-${String(m).padStart(2, '0')}`);
+                    if (!groupedByISO[isoDate]) {
+                        groupedByISO[isoDate] = { label: dateLabel, slots: [], hasFree: false };
+                    }
+                    groupedByISO[isoDate].slots.push({ time: timeStr, free: s.isAvailable });
+                    if (s.isAvailable) groupedByISO[isoDate].hasFree = true;
+                });
+            });
+        }
+
+        const availableMonths = Array.from(monthSet).sort().map(ym => {
+            const [y, m] = ym.split('-').map(Number);
+            return { year: y, month: m };
+        });
+
+        if (availableMonths.length === 0) {
+            el.innerHTML = '<strong>Нема објавени термини.</strong>';
+        } else {
+            let currentIdx = 0;
+
+            const renderDaySlots = (isoDate) => {
+                const detailsEl = el.querySelector('.cal-details');
+                const dayData = groupedByISO[isoDate];
+                if (!dayData) {
+                    detailsEl.innerHTML = '';
+                    return;
+                }
+                detailsEl.innerHTML = `
+                    <div style="margin-top: 10px; padding: 8px; background: #f8f9fa; border-left: 3px solid #0056b3; border-radius: 3px;">
+                        <div style="font-weight: bold; margin-bottom: 5px; color: #333;">📅 ${dayData.label}</div>
+                        <div>
+                            ${dayData.slots.map(t => `<span class="slot-btn ${!t.free ? 'taken' : ''}">${t.time}</span>`).join('')}
+                        </div>
+                    </div>
+                `;
+            };
+
+            const renderCalendar = () => {
+                const { year, month } = availableMonths[currentIdx];
+                const firstDay = new Date(year, month, 1).getDay();
+                const startOffset = firstDay === 0 ? 6 : firstDay - 1;
+                const daysInMonth = new Date(year, month + 1, 0).getDate();
+
+                let cells = '';
+                for (let i = 0; i < startOffset; i++) {
+                    cells += `<div></div>`;
+                }
+
+                for (let d = 1; d <= daysInMonth; d++) {
+                    const isoDate = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+                    const dayData = groupedByISO[isoDate];
+
+                    if (dayData) {
+                        const bg = dayData.hasFree ? '#28a745' : '#dc3545';
+                        cells += `<button type="button" class="cal-day" data-date="${isoDate}" style="padding: 6px 0; border: none; border-radius: 4px; background: ${bg}; color: #fff; font-weight: bold; cursor: pointer;">${d}</button>`;
+                    } else {
+                        cells += `<div style="padding: 6px 0; text-align: center; color: #bbb; background: #f1f1f1; border-radius: 4px;">${d}</div>`;
+                    }
+                }
+
+                el.innerHTML = `
+                    <div style="max-width: 300px; border: 1px solid #ddd; border-radius: 5px; padding: 10px; background: #fff;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                            <button type="button" class="cal-prev" ${currentIdx === 0 ? 'disabled' : ''} style="cursor: pointer; padding: 2px 8px;">◀</button>
+                            <strong style="text-transform: capitalize;">${months[month]} ${year}</strong>
+                            <button type="button" class="cal-next" ${currentIdx === availableMonths.length - 1 ? 'disabled' : ''} style="cursor: pointer; padding: 2px 8px;">▶</button>
+                        </div>
+                        <div style="display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; text-align: center; font-size: 12px; font-weight: bold; margin-bottom: 4px; color: #555;">
+                            ${weekHeaders.map(w => `<div>${w}</div>`).join('')}
+                        </div>
+                        <div style="display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; font-size: 13px;">
+                            ${cells}
+                        </div>
+                    </div>
+                    <div class="cal-details"></div>
+                `;
+
+                el.querySelector('.cal-prev').onclick = () => {
+                    if (currentIdx > 0) {
+                        currentIdx--;
+                        renderCalendar();
+                    }
+                };
+
+                el.querySelector('.cal-next').onclick = () => {
+                    if (currentIdx < availableMonths.length - 1) {
+                        currentIdx++;
+                        renderCalendar();
+                    }
+                };
+
+                el.querySelectorAll('.cal-day').forEach(btn => {
+                    btn.onclick = () => {
+                        el.querySelectorAll('.cal-day').forEach(b => b.style.outline = 'none');
+                        btn.style.outline = '2px solid #000';
+                        renderDaySlots(btn.dataset.date);
+                    };
+                });
+            };
+
+            renderCalendar();
+        }
+        loadedSlots[id] = true;
+    } catch (e) {
+        clearTimeout(timeoutId);
+        el.innerHTML = e.name === 'AbortError' ? '<strong>Неуспешно. Обиди се повторно.</strong>' : '<strong>Грешка при вчитување на термините.</strong>';
+    } finally {
+        delete loadingSlots[id];
+    }
+}
+
+
+
+function filterDocs() {
+  const cyr = s => s.replace(/dzh|gj|kj|lj|nj|dz|zh|ch|sh|a|b|v|g|d|e|z|i|j|k|l|m|n|o|p|r|s|t|u|f|h|c/g, m => ({dzh:'џ',gj:'ѓ',kj:'ќ',lj:'љ',nj:'њ',dz:'ѕ',zh:'ж',ch:'ч',sh:'ш',a:'а',b:'б',v:'в',g:'г',d:'д',e:'е',z:'з',i:'и',j:'ј',k:'к',l:'л',m:'м',n:'н',o:'о',p:'п',r:'р',s:'с',t:'т',u:'у',f:'ф',h:'х',c:'ц'}[m]));
+  const raw = cyr(document.getElementById('search').value.toLowerCase().trim());
+  const words = raw ? raw.split(/\s+/) : [];
+  const s = document.getElementById('specFilter').value;
+  const c = document.getElementById('cityFilter').value;
+
+  const validCities = Array.from(new Set(allResources.filter(d => s === "" || d.spec === s).map(d => d.city))).sort();
+  const validSpecs = Array.from(new Set(allResources.filter(d => c === "" || d.city === c).map(d => d.spec))).sort();
+
+  populateSelect('cityFilter', validCities, 'Сите градови', c);
+  populateSelect('specFilter', validSpecs, 'Сите специјалности / апарати', s);
+
+  if (words.length === 0 && s === "" && c === "") {
+    document.getElementById('list').innerHTML = '';
+    const status = document.getElementById('status');
+    status.style.display = 'block';
+    status.innerText = 'Пребарај или одбери од менијата погоре.';
+    return;
+  }
+
+  const filtered = allResources.filter(d => {
+    const info = `${d.name} ${d.spec} ${d.city} ${d.inst} ${d.type}`.toLowerCase();
+    return words.every(w => info.includes(w)) &&
+      (s === "" || d.spec === s) &&
+      (c === "" || d.city === c);
+  });
+  render(filtered);
+}
+
+function resetFilters() {
+  document.getElementById('search').value = '';
+  document.getElementById('cityFilter').value = '';
+  document.getElementById('specFilter').value = '';
+  filterDocs();
+}
+
+init();
+</script>
+</body>
+</html>
